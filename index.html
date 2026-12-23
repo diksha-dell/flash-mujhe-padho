@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flash Mujhe Padho</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700&family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#c6cfd1;--card:#e5e9e7;--ink:#1e2b32;--line:#9eacb0;--accent:#1d5c63;--on:#fff;--mark:#e9c46a;--good:#bcd9bf;--bad:#e8c0bb}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#34424a;--card:#43535c;--ink:#eef2f1;--line:#6c808a;--accent:#93cbc7;--on:#132a2e;--mark:#8a6f2a;--good:#3f6b4a;--bad:#7d4742}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 'Atkinson Hyperlegible',sans-serif}
+main{max-width:680px;margin:auto;padding:28px 18px 60px}
+h1{font:700 clamp(2.2rem,9vw,3.6rem)/1.05 'Bricolage Grotesque',sans-serif;margin:0 0 24px;cursor:pointer;background:linear-gradient(transparent 68%,var(--mark) 68%);display:inline-block}
+h2{font-family:'Bricolage Grotesque',sans-serif;margin:8px 0 12px}
+input,select,textarea,button{font:inherit;color:inherit;border-radius:10px;border:1.5px solid var(--line);padding:11px 14px}
+input,select,textarea{width:100%;background:var(--card);margin:4px 0 14px}
+button{background:var(--card);cursor:pointer;margin:4px 6px 4px 0}
+button.main{background:var(--accent);color:var(--on);border-color:var(--accent);font-weight:700}
+button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.opt{display:block;width:100%;text-align:left}
+.opt.good{background:var(--good)}.opt.bad{background:var(--bad)}
+.panel{background:var(--card);border-radius:14px;padding:18px;margin:12px 0}
+.flash{min-height:260px;width:100%;display:flex;align-items:center;justify-content:center;font-size:1.3rem;border-top:8px solid var(--mark);white-space:pre-wrap}
+video,.thumb{max-width:100%;border-radius:10px}.thumb{height:90px;margin:4px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1 onclick="home()">Flash Mujhe Padho</h1>
+<div id="app"></div>
+</main>
+<script>
+const MODEL = "gemini-flash-lite-latest";
+const app = document.getElementById("app");
+let study = {}, quiz = {}, deck = {}, photos = [], stream = null;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $ = id => document.getElementById(id);
+const show = html => { stopCamera(); app.innerHTML = html; scrollTo(0,0); };
+
+function getKey(){ try { return localStorage.getItem("fmp_key") || ""; } catch { return ""; } }
+function setKey(){
+  const k = prompt("Paste your Gemini API key (free from aistudio.google.com). It is saved only in this browser.", getKey());
+  if (k !== null) try { localStorage.setItem("fmp_key", k.trim()); } catch {}
+}
+
+function home(){
+  photos = [];
+  show(`<p>What do you want to revise today? Class 9 to postgraduate, any subject.</p>
+  <button class="main" onclick="searchPage()">Search a topic</button>
+  <button class="main" onclick="notesPage()">Add my notes</button>
+  <p><button onclick="setKey()">Set API key</button></p>`);
+}
+
+function searchPage(){
+  show(`<h2>Search a topic</h2>
+  <label>Topic or module<input id="topic" placeholder="e.g. Module 2: Laplace transforms"></label>
+  <label>Your level<select id="level">
+    <option>Class 9</option><option>Class 10</option><option>Class 11</option><option>Class 12</option>
+    <option selected>Undergraduate</option><option>Postgraduate</option></select></label>
+  <label>Course or board (optional)<input id="course" placeholder="e.g. CBSE, B.Tech ECE, MBA"></label>
+  <button class="main" onclick="useTopic()">Continue</button>`);
+}
+function useTopic(){
+  const t = $("topic").value.trim();
+  if (!t) return alert("Type a topic first.");
+  study = { title:t, context:`Topic: ${t}. Level: ${$("level").value}. Course: ${$("course").value || "general"}.`, images:[] };
+  choose();
+}
+
+function notesPage(){
+  show(`<h2>Add your notes</h2>
+  <textarea id="text" rows="6" placeholder="Type or paste notes here"></textarea>
+  <button onclick="startCamera()">Open camera</button>
+  <button id="snap" onclick="snap()" hidden>Take photo</button>
+  <video id="video" autoplay playsinline hidden></video>
+  <p>Or upload photos of your notes<input type="file" accept="image/*" multiple onchange="upload(this.files)"></p>
+  <div id="thumbs"></div>
+  <button class="main" onclick="useNotes()">Continue</button>`);
+  drawThumbs();
+}
+async function startCamera(){
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}});
+    $("video").srcObject = stream; $("video").hidden = $("snap").hidden = false;
+  } catch { alert("Camera not available. Allow camera access, or upload a photo instead."); }
+}
+function stopCamera(){ stream?.getTracks().forEach(t => t.stop()); stream = null; }
+function addImage(src, w, h){
+  const s = Math.min(1, 1600 / Math.max(w,h)), c = document.createElement("canvas");
+  c.width = w*s; c.height = h*s; c.getContext("2d").drawImage(src,0,0,c.width,c.height);
+  photos.push(c.toDataURL("image/jpeg",0.8)); drawThumbs();
+}
+function snap(){ const v = $("video"); if (v.videoWidth) addImage(v, v.videoWidth, v.videoHeight); }
+async function upload(files){
+  for (const f of files) { const b = await createImageBitmap(f); addImage(b, b.width, b.height); }
+}
+function drawThumbs(){ $("thumbs").innerHTML = photos.map(p => `<img class="thumb" alt="Note photo" src="${p}">`).join(""); }
+function useNotes(){
+  const text = $("text").value.trim();
+  if (!text && !photos.length) return alert("Add some text or a photo first.");
+  study = { title:"Your notes", context:`Use only these study notes (text and/or photos). Notes: ${text}`, images:[...photos] };
+  choose();
+}
+
+function choose(){
+  show(`<h2>${esc(study.title)}</h2>
+  <div class="panel"><label>How many questions?<input id="count" type="number" min="1" value="10"></label>
+  <button class="main" onclick="startQuiz()">Give me a quiz</button></div>
+  <button onclick="startCards()">Give me flashcards</button>
+  <button onclick="home()">Start over</button>`);
+}
+
+async function ask(instruction){
+  if (!getKey()) setKey();
+  if (!getKey()) throw new Error("Add your API key to continue.");
+  const parts = [{text:`${study.context}\n${instruction}\nReply with JSON only.`},
+    ...study.images.map(i => ({inline_data:{mime_type:"image/jpeg", data:i.split(",")[1]}}))];
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`, {
+    method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":getKey()},
+    body:JSON.stringify({contents:[{parts}], generationConfig:{responseMimeType:"application/json"}})
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error?.message || "Request failed.");
+  return JSON.parse(data.candidates[0].content.parts.map(p => p.text || "").join(""));
+}
+function failed(e, retry){
+  show(`<p>Could not load: ${esc(e.message)}</p><button class="main" onclick="${retry}()">Try again</button>
+  <button onclick="setKey()">Change API key</button><button onclick="choose()">Back</button>`);
+}
+
+// Quiz: questions load 10 at a time, so there is no upper limit
+function startQuiz(){
+  const total = Math.floor(Number($("count").value));
+  if (!(total >= 1)) return alert("Enter 1 or more.");
+  quiz = { total, list:[], i:0, results:[] };
+  nextQuestion();
+}
+async function nextQuestion(){
+  if (quiz.i >= quiz.total) return analysis();
+  if (quiz.i >= quiz.list.length) {
+    show("<p>Writing your questions…</p>");
+    const session = quiz;
+    try {
+      const n = Math.min(5, session.total - session.list.length);
+      const got = await ask(`Write ${n} new multiple choice questions. Do not repeat: ${JSON.stringify(session.list.slice(-60).map(q => q.q))}. Format: [{"q":"","options":["","","",""],"answer":0,"why":""}] where answer is the index of the correct option.`);
+      if (session !== quiz) return;
+      if (!got.length) throw new Error("No questions came back.");
+      session.list.push(...got.slice(0,n));
+    } catch(e) { return failed(e, "nextQuestion"); }
+  }
+  const q = quiz.list[quiz.i];
+  show(`<p>Question ${quiz.i+1} of ${quiz.total}</p><div class="panel"><h2>${esc(q.q)}</h2>
+  ${q.options.map((o,n) => `<button class="opt" onclick="answer(${n})">${esc(o)}</button>`).join("")}
+  <p id="feedback" role="status"></p></div>
+  <button id="next" class="main" onclick="quiz.i++;nextQuestion()" hidden>Next</button>
+  <button onclick="analysis()">Finish now</button>`);
+}
+function answer(n){
+  const q = quiz.list[quiz.i], right = n === q.answer;
+  document.querySelectorAll(".opt").forEach((b,i) => {
+    b.disabled = true;
+    if (i === q.answer) b.classList.add("good"); else if (i === n) b.classList.add("bad");
+  });
+  $("feedback").textContent = (right ? "Yes, it's correct. " : "No, it's incorrect. ") + q.why;
+  quiz.results.push({q, n, right});
+  $("next").hidden = false;
+}
+function analysis(){
+  const done = quiz.results.length, c = quiz.results.filter(r => r.right).length;
+  const pct = done ? Math.round(c / done * 100) : 0;
+  const wrong = quiz.results.filter(r => !r.right);
+  show(`<h2>Your analysis</h2><div class="panel"><h2>${pct}%</h2>
+  <p>Correct: ${c}<br>Wrong: ${done-c}<br>Attempted: ${done} of ${quiz.total}</p></div>
+  ${wrong.map(r => `<div class="panel"><b>${esc(r.q.q)}</b><br>Your answer: ${esc(r.q.options[r.n])}<br>Correct answer: ${esc(r.q.options[r.q.answer])}<br>${esc(r.q.why)}</div>`).join("")}
+  <button class="main" onclick="choose()">Practise again</button><button onclick="home()">New topic</button>`);
+}
+
+async function startCards(){
+  show("<p>Making your revision cards…</p>");
+  try {
+    const list = await ask(`Make 10 revision note cards on the most important points. These are notes, NOT questions. Each card has a short heading and 2 to 4 brief points (definitions, formulas, key facts). Format: [{"title":"","points":["",""]}]`);
+    if (!list.length) throw new Error("No cards came back.");
+    deck = { list, i:0 };
+    drawCard();
+  } catch(e) { failed(e, "startCards"); }
+}
+function drawCard(){
+  const c = deck.list[deck.i];
+  show(`<p>Card ${deck.i+1} of ${deck.list.length}</p>
+  <div class="panel flash" style="display:block;white-space:normal">
+    <h2>${esc(c.title)}</h2>
+    <ul>${c.points.map(p => `<li>${esc(p)}</li>`).join("")}</ul>
+  </div>
+  <button onclick="move(-1)">Previous</button><button class="main" onclick="move(1)">Next</button>
+  <button onclick="choose()">Back to options</button>`);
+}function move(d){ deck.i = (deck.i + d + deck.list.length) % deck.list.length; deck.back = false; drawCard(); }
+
+home();
+</script>
+</body>
+</html>
